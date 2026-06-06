@@ -67,6 +67,70 @@ describe("createIMessageRpcClient", () => {
 
     expect(internals.buildCloseError(1, null).message).toBe(PUBLIC_IMESSAGE_FULL_DISK_ACCESS_ERROR);
   });
+
+  it("frames stdout on LF only so raw U+2028 inside JSON strings stays intact", async () => {
+    const { IMessageRpcClient } = await import("./client.js");
+    const client = new IMessageRpcClient();
+    const internals = client as unknown as {
+      handleStdoutChunk: (chunk: Buffer | string) => void;
+      pending: Map<
+        string,
+        {
+          resolve: (value: unknown) => void;
+          reject: (error: Error) => void;
+        }
+      >;
+    };
+    const result = new Promise((resolve, reject) => {
+      internals.pending.set("1", { resolve, reject });
+    });
+    const payload = `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { messages: [{ text: "line one\u2028line two" }] },
+    })}\n`;
+    const bytes = Buffer.from(payload, "utf8");
+    const separatorIndex = bytes.indexOf(Buffer.from("\u2028", "utf8"));
+
+    internals.handleStdoutChunk(bytes.subarray(0, separatorIndex + 1));
+    internals.handleStdoutChunk(bytes.subarray(separatorIndex + 1));
+
+    await expect(result).resolves.toEqual({
+      messages: [{ text: "line one\u2028line two" }],
+    });
+  });
+
+  it("handles multiple LF-delimited stdout responses in one chunk", async () => {
+    const { IMessageRpcClient } = await import("./client.js");
+    const client = new IMessageRpcClient();
+    const internals = client as unknown as {
+      handleStdoutChunk: (chunk: Buffer | string) => void;
+      pending: Map<
+        string,
+        {
+          resolve: (value: unknown) => void;
+          reject: (error: Error) => void;
+        }
+      >;
+    };
+    const first = new Promise((resolve, reject) => {
+      internals.pending.set("1", { resolve, reject });
+    });
+    const second = new Promise((resolve, reject) => {
+      internals.pending.set("2", { resolve, reject });
+    });
+
+    internals.handleStdoutChunk(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: "first" } })}\n${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        result: { ok: "second" },
+      })}\n`,
+    );
+
+    await expect(first).resolves.toEqual({ ok: "first" });
+    await expect(second).resolves.toEqual({ ok: "second" });
+  });
 });
 
 describe("imessage setup status", () => {
